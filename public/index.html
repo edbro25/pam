@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pam — walkie-talkie</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-512.png">
+<meta name="theme-color" content="#14130f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pam">
+<style>
+  :root {
+    --bg: #14130f; --panel: #1d1b16; --line: #2e2b23; --ink: #ece6d6; --dim: #8f8875;
+    --amber: #f2a93b; --red: #e2553f; --green: #7bc47f;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); min-height: 100dvh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; padding-top: max(14px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); }
+  .brand { letter-spacing: .2em; font-weight: 700; }
+  .brand small { color: var(--dim); letter-spacing: .05em; font-weight: 400; margin-left: 8px; }
+  nav button { background: none; border: 0; color: var(--dim); font: inherit; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
+  nav button[aria-current="page"] { color: var(--ink); background: var(--panel); }
+  nav[hidden] { display: none; }
+  main { flex: 1; width: 100%; max-width: 640px; margin: 0 auto; padding: 20px 18px 40px; }
+  section[hidden] { display: none !important; }
+
+  /* Setup */
+  #setup h1 { font-size: 18px; letter-spacing: .1em; margin: 8px 0 4px; }
+  #setup .lead { color: var(--dim); font-size: 13px; line-height: 1.6; margin: 0 0 18px; }
+  .step { border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; background: var(--panel); }
+  .step.off { opacity: .4; pointer-events: none; }
+  .step h2 { font-size: 13px; letter-spacing: .15em; text-transform: uppercase; margin: 0 0 10px; display: flex; gap: 10px; align-items: center; }
+  .step h2 .n { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--dim); display: inline-grid; place-items: center; font-size: 11px; }
+  .step.done h2 .n { background: var(--green); border-color: var(--green); color: var(--bg); }
+  .rowx { display: flex; gap: 8px; }
+  .rowx input { flex: 1; }
+  .result { font-size: 13px; margin-top: 8px; min-height: 1em; }
+  .result.ok { color: var(--green); } .result.bad { color: var(--red); }
+
+  /* Talk */
+  #talk { display: flex; flex-direction: column; align-items: center; gap: 22px; padding-top: 4vh; }
+  .status { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; text-transform: uppercase; letter-spacing: .15em; text-align: center; }
+  .led { width: 9px; height: 9px; border-radius: 50%; background: var(--line); flex: none; }
+  .led.rx { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .led.tx { background: var(--red); box-shadow: 0 0 10px var(--red); }
+  .led.wait { background: var(--amber); animation: blink 0.8s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  #ptt {
+    width: min(62vw, 240px); aspect-ratio: 1; border-radius: 50%;
+    border: 2px solid var(--line); background: radial-gradient(circle at 50% 40%, #2a2720, #191712);
+    color: var(--ink); font: inherit; font-size: 15px; letter-spacing: .2em; cursor: pointer;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: transform .08s, border-color .15s;
+  }
+  #ptt.on { border-color: var(--red); transform: scale(.97); background: radial-gradient(circle at 50% 40%, #3a1f19, #1f1411); }
+  #ptt:disabled { opacity: .4; cursor: not-allowed; }
+  .hint { color: var(--dim); font-size: 12px; text-align: center; }
+  .lines { width: 100%; display: grid; gap: 10px; }
+  .line { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 42px; font-size: 14px; line-height: 1.45; }
+  .line b { display: block; font-size: 10px; letter-spacing: .2em; color: var(--dim); margin-bottom: 3px; font-weight: 400; }
+
+  /* Log */
+  .row { border-bottom: 1px solid var(--line); padding: 12px 0; font-size: 13px; line-height: 1.5; }
+  .row .meta { color: var(--dim); font-size: 11px; }
+  .row .err { color: var(--red); }
+  .toolbar { display: flex; gap: 8px; justify-content: flex-end; margin-bottom: 8px; }
+
+  /* Forms */
+  label { display: block; margin: 16px 0 6px; font-size: 12px; color: var(--dim); letter-spacing: .1em; text-transform: uppercase; }
+  input, select, textarea { width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: inherit; font-size: 14px; }
+  #settings input, #settings select, #settings textarea { background: var(--panel); }
+  textarea { min-height: 80px; resize: vertical; }
+  .check { display: flex; gap: 8px; align-items: center; text-transform: none; letter-spacing: 0; color: var(--ink); font-size: 14px; }
+  .check input { width: auto; }
+  .btn { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .btn.primary { border-color: var(--amber); color: var(--amber); }
+  .btn:disabled { opacity: .5; cursor: wait; }
+  .note { color: var(--dim); font-size: 12px; line-height: 1.55; margin: 8px 0 0; }
+  .note a, footer a { color: var(--amber); }
+  footer { text-align: center; padding: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); font-size: 12px; color: var(--dim); }
+  .warn { color: var(--amber); font-size: 13px; text-align: center; line-height: 1.5; }
+  .warn.block { border: 1px solid var(--amber); border-radius: 10px; padding: 12px; text-align: left; margin-bottom: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">PAM<small>ch.1</small></div>
+  <nav id="nav" hidden>
+    <button data-tab="talk" aria-current="page">Talk</button>
+    <button data-tab="log">Log</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+</header>
+
+<main>
+  <div id="envWarn" class="warn block" hidden></div>
+
+  <!-- First run -->
+  <section id="setup" hidden>
+    <h1>Set up your channel</h1>
+    <p class="lead">Three quick steps, then hold the button and talk.</p>
+
+    <div class="step" id="s1">
+      <h2><span class="n">1</span><span id="credTitle">Your Anthropic API key</span></h2>
+      <div class="rowx">
+        <input id="setupCred" type="password" autocomplete="off" placeholder="sk-ant-…">
+        <button class="btn primary" id="testCred">Test</button>
+      </div>
+      <div class="result" id="credResult"></div>
+      <p class="note" id="credHelp"></p>
+    </div>
+
+    <div class="step off" id="s2">
+      <h2><span class="n">2</span>Microphone</h2>
+      <p class="note" style="margin:0 0 10px">Your browser will ask to use the mic. Pam only listens while you hold the button.</p>
+      <button class="btn primary" id="allowMic">Allow microphone</button>
+      <div class="result" id="micResult"></div>
+    </div>
+
+    <div class="step off" id="s3">
+      <h2><span class="n">3</span>Say hello</h2>
+      <p class="note" style="margin:0 0 10px">Hold the big button (or the space bar), say "hello", then let go.</p>
+      <button class="btn primary" id="finishSetup">Go to the radio</button>
+    </div>
+  </section>
+
+  <section id="talk" hidden>
+    <div class="status"><span class="led" id="led"></span><span id="statusText">Standby</span></div>
+    <button id="ptt" aria-label="Hold to talk">HOLD<br>TO TALK</button>
+    <div class="hint">Hold the button (or the space bar), speak, then let go.</div>
+    <div class="lines">
+      <div class="line"><b>YOU</b><span id="heard">—</span></div>
+      <div class="line"><b>PAM</b><span id="said">—</span></div>
+    </div>
+    <p class="note" id="installHint" hidden></p>
+  </section>
+
+  <section id="log" hidden>
+    <div class="toolbar">
+      <button class="btn" id="refreshLog">Refresh</button>
+      <button class="btn" id="clearLog">Clear</button>
+    </div>
+    <div id="logList"><p class="note">Nothing yet.</p></div>
+    <p class="note">The log lives in the server's memory only and is gone when the server restarts.</p>
+  </section>
+
+  <section id="settings" hidden>
+    <label for="key" id="keyLabel">Anthropic API key</label>
+    <div class="rowx">
+      <input id="key" type="password" autocomplete="off">
+      <button class="btn" id="testKey">Test</button>
+    </div>
+    <div class="result" id="keyResult"></div>
+    <p class="note" id="keyHelp"></p>
+
+    <label for="voice">Voice</label>
+    <select id="voice"></select>
+
+    <label for="rate">Speaking rate <span id="rateVal"></span></label>
+    <input id="rate" type="range" min="0.7" max="1.6" step="0.05">
+
+    <label for="lang">Recognition language</label>
+    <input id="lang" placeholder="en-US">
+
+    <label for="persona">Persona (optional)</label>
+    <textarea id="persona" placeholder="e.g. You are a calm co-pilot for a long drive."></textarea>
+
+    <label class="check"><input id="sayOver" type="checkbox"> End replies with “Over.”</label>
+    <label class="check"><input id="chirp" type="checkbox"> Radio chirp sounds</label>
+
+    <p style="margin-top:20px; display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn primary" id="save">Save</button>
+      <button class="btn" id="newChannel">New channel</button>
+      <button class="btn" id="rerunSetup">Run setup again</button>
+    </p>
+    <p class="note" id="saved"></p>
+  </section>
+</main>
+
+<footer><span id="donate"></span></footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: () => JSON.parse(localStorage.getItem("pam") || "{}"),
+  set: (v) => localStorage.setItem("pam", JSON.stringify({ ...store.get(), ...v })),
+};
+const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, session: "", setupDone: false, talked: false };
+const cfg = () => ({ ...defaults, ...store.get() });
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let server = { mode: "byok", model: "", donate_url: null };
+
+// ---------- views ----------
+function show(view) {
+  $("nav").hidden = view === "setup";
+  document.querySelectorAll("main section").forEach((s) => s.hidden = s.id !== view);
+  document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.tab === view));
+  if (view === "log") loadLog();
+}
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => show(b.dataset.tab));
+
+// ---------- environment checks ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function envProblem() {
+  if (!window.isSecureContext) return `Browsers only allow the microphone on <b>https://</b> or <b>localhost</b>. You opened <b>${esc(location.origin)}</b>. Use the deployed https address, or open http://localhost on the computer running Pam.`;
+  if (!SR) return "This browser has no speech recognition. Use Chrome, Edge or Safari.";
+  return "";
+}
+
+// ---------- API ----------
+async function api(path, opts = {}, token = cfg().key) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { "content-type": "application/json", authorization: "Bearer " + token, ...(opts.headers || {}) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+  return data;
+}
+
+async function testCredential(token, out) {
+  out.className = "result"; out.textContent = "Checking…";
+  try {
+    const r = await api("/v1/check", { method: "POST" }, token);
+    out.className = "result ok";
+    out.textContent = `Works. ${r.via === "access-code" ? "Using this server's key" : "Using your key"} with ${r.model}.`;
+    return true;
+  } catch (err) {
+    out.className = "result bad"; out.textContent = err.message;
+    return false;
+  }
+}
+
+// Copy changes depending on whether this server has its own key.
+function credentialCopy() {
+  const self = server.mode === "self-host";
+  return {
+    title: self ? "Access code" : "Your Anthropic API key",
+    placeholder: self ? "Access code from whoever runs this server" : "sk-ant-…",
+    help: self
+      ? "This server pays for Claude with its own key. Enter the access code that was set when it was deployed. (You can also paste your own Anthropic key to use that instead.)"
+      : 'Create one at <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>, add a few dollars of credit, and set a monthly spend limit. The key stays in this browser and is sent only with your own requests. Pam never stores it.',
+  };
+}
+
+// ---------- setup ----------
+function enable(step, on) { $(step).classList.toggle("off", !on); }
+function done(step) { $(step).classList.add("done"); }
+
+$("testCred").onclick = async () => {
+  const token = $("setupCred").value.trim();
+  if (!token) return;
+  $("testCred").disabled = true;
+  const ok = await testCredential(token, $("credResult"));
+  $("testCred").disabled = false;
+  if (ok) { store.set({ key: token }); done("s1"); enable("s2", true); }
+};
+$("setupCred").addEventListener("keydown", (e) => { if (e.key === "Enter") $("testCred").click(); });
+
+$("allowMic").onclick = async () => {
+  const out = $("micResult");
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach((t) => t.stop());
+    out.className = "result ok"; out.textContent = "Microphone ready.";
+    done("s2"); enable("s3", true);
+  } catch (err) {
+    out.className = "result bad";
+    out.textContent = err.name === "NotAllowedError"
+      ? "Blocked. Allow the microphone for this site in your browser's address bar or settings, then try again."
+      : "Couldn't open the microphone: " + err.message;
+  }
+};
+
+$("finishSetup").onclick = () => {
+  store.set({ setupDone: true });
+  loadSettings();
+  show("talk");
+  status("", "Standby · hold to say hello");
+};
+
+function startSetup() {
+  const c = credentialCopy();
+  $("credTitle").textContent = c.title;
+  $("setupCred").placeholder = c.placeholder;
+  $("credHelp").innerHTML = c.help;
+  $("setupCred").value = cfg().key;
+  ["s1", "s2", "s3"].forEach((s) => $(s).classList.remove("done"));
+  enable("s2", false); enable("s3", false);
+  $("credResult").textContent = ""; $("micResult").textContent = "";
+  show("setup");
+}
+
+// ---------- status ----------
+function status(kind, text) {
+  $("led").className = "led " + (kind || "");
+  $("statusText").textContent = text;
+}
+
+// ---------- radio chirp ----------
+let audio;
+function chirp(up = true) {
+  if (!cfg().chirp) return;
+  audio ??= new AudioContext();
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = "square";
+  o.frequency.setValueAtTime(up ? 1400 : 1900, t);
+  o.frequency.setValueAtTime(up ? 1900 : 1400, t + 0.05);
+  g.gain.setValueAtTime(0.04, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.13);
+}
+
+// ---------- speech out ----------
+function speak(text) {
+  return new Promise((resolve) => {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const c = cfg();
+    const v = speechSynthesis.getVoices().find((x) => x.voiceURI === c.voice);
+    if (v) u.voice = v;
+    u.rate = Number(c.rate);
+    u.onend = u.onerror = resolve;
+    speechSynthesis.speak(u);
+  });
+}
+
+// ---------- speech in ----------
+let rec, transcript = "", holding = false, busy = false;
+
+function startTalk() {
+  if (holding || busy || !SR || $("talk").hidden) return;
+  speechSynthesis.cancel();
+  holding = true; transcript = "";
+  $("ptt").classList.add("on");
+  status("tx", "Transmitting");
+  chirp(true);
+  rec = new SR();
+  rec.lang = cfg().lang || "en-US";
+  rec.interimResults = true;
+  rec.continuous = true;
+  rec.onresult = (e) => {
+    let finals = "", interim = "";
+    for (const r of e.results) (r.isFinal ? (finals += r[0].transcript) : (interim += r[0].transcript));
+    transcript = finals;
+    $("heard").textContent = (finals + interim).trim() || "…";
+  };
+  rec.onerror = (e) => { if (e.error !== "aborted" && e.error !== "no-speech") status("", "Mic error: " + e.error); };
+  rec.onend = () => {
+    const finalText = (transcript || $("heard").textContent).replace(/^…$|^—$/, "").trim();
+    if (finalText) send(finalText); else status("", "Didn't catch that. Hold and try again.");
+  };
+  $("heard").textContent = "…";
+  rec.start();
+}
+
+function stopTalk() {
+  if (!holding) return;
+  holding = false;
+  $("ptt").classList.remove("on");
+  chirp(false);
+  rec?.stop();
+}
+
+const ptt = $("ptt");
+ptt.addEventListener("pointerdown", (e) => { ptt.setPointerCapture(e.pointerId); startTalk(); });
+ptt.addEventListener("pointerup", stopTalk);
+ptt.addEventListener("pointercancel", stopTalk);
+ptt.addEventListener("contextmenu", (e) => e.preventDefault());
+addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !e.repeat && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); startTalk(); }
+});
+addEventListener("keyup", (e) => { if (e.code === "Space") stopTalk(); });
+
+async function send(text) {
+  busy = true; ptt.disabled = true;
+  status("wait", "Waiting for Pam");
+  $("said").textContent = "…";
+  try {
+    const c = cfg();
+    const r = await api("/v1/talk", {
+      method: "POST",
+      body: JSON.stringify({ text, session_id: c.session || undefined, persona: c.persona, say_over: c.sayOver }),
+    });
+    const first = !c.talked;
+    store.set({ session: r.session_id, talked: true });
+    $("said").textContent = r.reply;
+    status("rx", "Receiving");
+    chirp(true);
+    await speak(r.reply);
+    chirp(false);
+    status("", "Standby");
+    if (first) { showDonate(); showInstallHint(); }
+  } catch (err) {
+    $("said").textContent = "";
+    status("", err.message);
+  } finally {
+    busy = false; ptt.disabled = !SR;
+  }
+}
+
+// ---------- after the first exchange ----------
+function showDonate() {
+  if (server.donate_url && cfg().talked)
+    $("donate").innerHTML = `Pam is free. If it's useful, <a href="${esc(server.donate_url)}" target="_blank" rel="noopener">chip in what you like</a>.`;
+}
+function showInstallHint() {
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  if (standalone || !/Android|iPhone|iPad/i.test(navigator.userAgent)) return;
+  $("installHint").hidden = false;
+  $("installHint").textContent = /iPhone|iPad/i.test(navigator.userAgent)
+    ? "Tip: tap Share → Add to Home Screen to use Pam like a real walkie-talkie."
+    : "Tip: open the browser menu → Add to Home screen (or Install app) to use Pam like a real walkie-talkie.";
+}
+
+// ---------- log ----------
+async function loadLog() {
+  const list = $("logList");
+  try {
+    const { entries } = await api("/v1/log?limit=100");
+    list.innerHTML = entries.length ? entries.map((e) => `
+      <div class="row">
+        <div class="meta">${new Date(e.at).toLocaleString()} · ${e.ms} ms · ${esc(e.model)} · ${e.status}</div>
+        <div>▸ ${esc(e.heard)}</div>
+        <div class="${e.status === "error" ? "err" : ""}">◂ ${esc(e.said || "(no reply)")}</div>
+      </div>`).join("") : '<p class="note">Nothing yet.</p>';
+  } catch (err) { list.innerHTML = `<p class="note">${esc(err.message)}</p>`; }
+}
+$("refreshLog").onclick = loadLog;
+$("clearLog").onclick = async () => {
+  if (!confirm("Clear your log and conversation memory on the server?")) return;
+  await api("/v1/log", { method: "DELETE" }).catch(() => {});
+  store.set({ session: "" });
+  loadLog();
+};
+
+// ---------- settings ----------
+function fillVoices() {
+  const sel = $("voice"), c = cfg();
+  const voices = speechSynthesis.getVoices();
+  sel.innerHTML = '<option value="">System default</option>' +
+    voices.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} (${esc(v.lang)})</option>`).join("");
+  sel.value = c.voice;
+}
+speechSynthesis.onvoiceschanged = fillVoices;
+
+function loadSettings() {
+  const c = cfg(), copy = credentialCopy();
+  $("keyLabel").textContent = copy.title;
+  $("key").placeholder = copy.placeholder;
+  $("keyHelp").innerHTML = copy.help;
+  $("key").value = c.key; $("rate").value = c.rate; $("rateVal").textContent = c.rate + "×";
+  $("lang").value = c.lang; $("persona").value = c.persona;
+  $("sayOver").checked = c.sayOver; $("chirp").checked = c.chirp;
+  fillVoices();
+}
+$("rate").oninput = () => $("rateVal").textContent = $("rate").value + "×";
+$("testKey").onclick = () => testCredential($("key").value.trim(), $("keyResult"));
+$("save").onclick = () => {
+  store.set({
+    key: $("key").value.trim(), voice: $("voice").value, rate: Number($("rate").value),
+    lang: $("lang").value.trim() || "en-US", persona: $("persona").value.trim(),
+    sayOver: $("sayOver").checked, chirp: $("chirp").checked,
+  });
+  $("saved").textContent = "Saved.";
+  setTimeout(() => $("saved").textContent = "", 1500);
+};
+$("newChannel").onclick = () => { store.set({ session: "" }); $("saved").textContent = "New channel. Pam forgets the earlier conversation."; };
+$("rerunSetup").onclick = startSetup;
+
+// ---------- boot ----------
+(async () => {
+  const problem = envProblem();
+  if (problem) { $("envWarn").hidden = false; $("envWarn").innerHTML = problem; $("ptt").disabled = true; }
+  try { server = await (await fetch("/v1/config")).json(); } catch {}
+  showDonate();
+  const c = cfg();
+  if (!c.setupDone || !c.key) startSetup();
+  else { loadSettings(); show("talk"); }
+})();
+</script>
+</body>
+</html>

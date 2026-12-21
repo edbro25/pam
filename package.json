@@ -1,0 +1,17 @@
+{
+  "name": "pam",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lean, API-first, audio-only walkie-talkie agent on Claude. Bring your own Anthropic API key.",
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.ts",
+    "dev": "node --env-file-if-exists=.env --watch server.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.24.0"
+  }
+}

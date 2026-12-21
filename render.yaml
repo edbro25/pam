@@ -1,0 +1,20 @@
+# One-click deploy to Render: https://render.com/deploy?repo=<your GitHub repo URL>
+services:
+  - type: web
+    name: pam
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: ANTHROPIC_API_KEY
+        sync: false   # Render asks for it during setup; leave blank to make callers bring their own key
+      - key: PAM_ACCESS_CODE
+        sync: false   # Render asks for it during setup; at least 8 characters
+      - key: PAM_MODEL
+        value: claude-opus-5-5
+      - key: DONATE_URL
+        sync: false
