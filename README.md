@@ -132,3 +132,13 @@ Errors come back as `{ "error": "…" }` with a matching HTTP status: 401 for a 
 ## Support
 
 Pam is free. A way to chip in is coming soon.
+
+## License
+
+Pam is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE.md) (FSL-1.1-ALv2). This is a [Fair Source](https://fsl.software/) license.
+
+- **You can** use Pam for any purpose except a competing one. That includes running it for yourself or your team, building it into your own product, changing it, and sharing your changes.
+- **You can't** offer Pam, or something substantially similar, to others as a commercial product or service.
+- **Two years after each version is released**, that version also becomes available under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+This summary is for convenience. [LICENSE.md](LICENSE.md) is what applies. For a commercial license, contact the author through GitHub.

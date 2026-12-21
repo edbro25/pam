@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Lean, API-first, audio-only walkie-talkie agent on Claude. Bring your own Anthropic API key.",
+  "license": "FSL-1.1-ALv2",
   "type": "module",
   "engines": {
     "node": ">=23.6"
