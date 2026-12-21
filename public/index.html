@@ -58,6 +58,8 @@
   }
   #ptt.on { border-color: var(--red); transform: scale(.97); background: radial-gradient(circle at 50% 40%, #3a1f19, #1f1411); }
   #ptt:disabled { opacity: .4; cursor: not-allowed; }
+  #ptt.busy { opacity: .6; cursor: wait; }
+  #ptt small { display: block; margin-top: 8px; font-size: 10px; letter-spacing: .12em; color: var(--dim); }
   .hint { color: var(--dim); font-size: 12px; text-align: center; }
   .lines { width: 100%; display: grid; gap: 10px; }
   .line { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 42px; font-size: 14px; line-height: 1.45; }
@@ -102,7 +104,7 @@
   <!-- First run -->
   <section id="setup" hidden>
     <h1>Set up your channel</h1>
-    <p class="lead">Three quick steps, then hold the button and talk.</p>
+    <p class="lead">Three quick steps, then tap the button and talk.</p>
 
     <div class="step" id="s1">
       <h2><span class="n">1</span><span id="credTitle">Your Anthropic API key</span></h2>
@@ -116,22 +118,22 @@
 
     <div class="step off" id="s2">
       <h2><span class="n">2</span>Microphone</h2>
-      <p class="note" style="margin:0 0 10px">Your browser will ask to use the mic. Pam only listens while you hold the button.</p>
+      <p class="note" style="margin:0 0 10px">Your browser will ask to use the mic. Pam only listens after you tap the button.</p>
       <button class="btn primary" id="allowMic">Allow microphone</button>
       <div class="result" id="micResult"></div>
     </div>
 
     <div class="step off" id="s3">
       <h2><span class="n">3</span>Say hello</h2>
-      <p class="note" style="margin:0 0 10px">Hold the big button (or the space bar), say "hello", then let go.</p>
+      <p class="note" style="margin:0 0 10px">Tap the big button, say "hello", and pause. Pam answers out loud.</p>
       <button class="btn primary" id="finishSetup">Go to the radio</button>
     </div>
   </section>
 
   <section id="talk" hidden>
     <div class="status"><span class="led" id="led"></span><span id="statusText">Standby</span></div>
-    <button id="ptt" aria-label="Hold to talk">HOLD<br>TO TALK</button>
-    <div class="hint">Hold the button (or the space bar), speak, then let go.</div>
+    <button id="ptt" aria-label="Tap to talk">TAP<br>TO TALK</button>
+    <div class="hint" id="hint"></div>
     <div class="lines">
       <div class="line"><b>YOU</b><span id="heard">—</span></div>
       <div class="line"><b>PAM</b><span id="said">—</span></div>
@@ -156,6 +158,14 @@
     </div>
     <div class="result" id="keyResult"></div>
     <p class="note" id="keyHelp"></p>
+
+    <label for="talkMode">Talk style</label>
+    <select id="talkMode">
+      <option value="tap">Tap to talk (sends when you pause)</option>
+      <option value="hold">Hold to talk (like a real walkie-talkie)</option>
+    </select>
+    <label class="check"><input id="conversation" type="checkbox"> Conversation mode: keep listening after Pam replies</label>
+    <p class="note">Hands-free back and forth. Stay quiet for a moment, or tap, to stop. Works best with headphones.</p>
 
     <label for="voice">Voice</label>
     <select id="voice"></select>
@@ -189,7 +199,7 @@ const store = {
   get: () => JSON.parse(localStorage.getItem("pam") || "{}"),
   set: (v) => localStorage.setItem("pam", JSON.stringify({ ...store.get(), ...v })),
 };
-const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, session: "", setupDone: false, talked: false };
+const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, talkMode: "tap", conversation: false, session: "", setupDone: false, talked: false };
 const cfg = () => ({ ...defaults, ...store.get() });
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 let server = { mode: "byok", model: "", donate_url: null };
@@ -198,7 +208,7 @@ let server = { mode: "byok", model: "", donate_url: null };
 function show(view) {
   $("nav").hidden = view === "setup";
   document.querySelectorAll("main section").forEach((s) => s.hidden = s.id !== view);
-  document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.tab === view));
+  document.querySelectorAll("nav button").forEach((b) => b.dataset.tab === view ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
   if (view === "log") loadLog();
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => show(b.dataset.tab));
@@ -280,7 +290,7 @@ $("finishSetup").onclick = () => {
   store.set({ setupDone: true });
   loadSettings();
   show("talk");
-  status("", "Standby · hold to say hello");
+  setState("idle", "Standby · tap to say hello");
 };
 
 function startSetup() {
@@ -328,56 +338,114 @@ function speak(text) {
   });
 }
 
-// ---------- speech in ----------
-let rec, transcript = "", holding = false, busy = false;
+// ---------- talking ----------
+// One state machine for both talk styles:
+//   idle → listening → thinking → speaking → idle
+//   (or straight back to listening in Conversation mode)
+let state = "idle", rec = null, transcript = "", heardLive = "", cancelled = false, auto = false, spaceHeld = false;
+const ptt = $("ptt");
+const tapMode = () => cfg().talkMode !== "hold";
 
-function startTalk() {
-  if (holding || busy || !SR || $("talk").hidden) return;
+function setState(next, text) {
+  state = next;
+  const labels = {
+    idle: tapMode() ? "TAP<br>TO TALK" : "HOLD<br>TO TALK",
+    listening: tapMode() ? "LISTENING<small>tap to send</small>" : "LISTENING<small>let go to send</small>",
+    thinking: "THINKING…",
+    speaking: "SPEAKING<small>tap to interrupt</small>",
+  };
+  ptt.innerHTML = labels[next];
+  ptt.setAttribute("aria-label", labels[next].replace(/<[^>]+>/g, " "));
+  ptt.classList.toggle("on", next === "listening");
+  ptt.classList.toggle("busy", next === "thinking");
+  $("hint").textContent = tapMode()
+    ? "Tap and speak. Pam sends when you pause. Tap again to send sooner."
+    : "Hold the button (or the space bar), speak, then let go.";
+  const led = { idle: "", listening: "tx", thinking: "wait", speaking: "rx" }[next];
+  status(led, text ?? { idle: "Standby", listening: "Listening", thinking: "Waiting for Pam", speaking: "Receiving" }[next]);
+}
+
+function startListening({ hold = false, automatic = false } = {}) {
+  if (!SR || $("talk").hidden || state === "listening" || state === "thinking") return;
   speechSynthesis.cancel();
-  holding = true; transcript = "";
-  $("ptt").classList.add("on");
-  status("tx", "Transmitting");
-  chirp(true);
+  transcript = ""; heardLive = ""; cancelled = false; auto = automatic;
   rec = new SR();
   rec.lang = cfg().lang || "en-US";
   rec.interimResults = true;
-  rec.continuous = true;
+  rec.continuous = hold; // tap style: the browser stops listening by itself when you pause
   rec.onresult = (e) => {
     let finals = "", interim = "";
     for (const r of e.results) (r.isFinal ? (finals += r[0].transcript) : (interim += r[0].transcript));
     transcript = finals;
-    $("heard").textContent = (finals + interim).trim() || "…";
+    heardLive = (finals + interim).trim();
+    $("heard").textContent = heardLive || "…";
   };
-  rec.onerror = (e) => { if (e.error !== "aborted" && e.error !== "no-speech") status("", "Mic error: " + e.error); };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed" && automatic) { cancelled = true; return; } // iPhone may refuse a restart without a tap
+    if (e.error !== "aborted" && e.error !== "no-speech") status("", "Mic error: " + e.error);
+  };
   rec.onend = () => {
-    const finalText = (transcript || $("heard").textContent).replace(/^…$|^—$/, "").trim();
-    if (finalText) send(finalText); else status("", "Didn't catch that. Hold and try again.");
+    rec = null;
+    if (state !== "listening") return;
+    chirp(false);
+    const text = (transcript || heardLive).trim();
+    if (!cancelled && text) return send(text);
+    if (!text) $("heard").textContent = "—";
+    setState("idle", auto ? "Tap to reply" : cancelled ? "Standby" : "Didn't hear anything · try again");
   };
   $("heard").textContent = "…";
-  rec.start();
+  setState("listening");
+  chirp(true);
+  try { rec.start(); }
+  catch { rec = null; setState("idle", automatic ? "Tap to reply" : "Couldn't start the microphone"); }
 }
 
-function stopTalk() {
-  if (!holding) return;
-  holding = false;
-  $("ptt").classList.remove("on");
-  chirp(false);
-  rec?.stop();
+// Tap again, let go, or release the space bar.
+function finishListening({ cancelIfEmpty = false } = {}) {
+  if (state !== "listening" || !rec) return;
+  if (cancelIfEmpty && !heardLive) { cancelled = true; rec.abort(); }
+  else rec.stop(); // sends whatever was heard
 }
 
-const ptt = $("ptt");
-ptt.addEventListener("pointerdown", (e) => { ptt.setPointerCapture(e.pointerId); startTalk(); });
-ptt.addEventListener("pointerup", stopTalk);
-ptt.addEventListener("pointercancel", stopTalk);
-ptt.addEventListener("contextmenu", (e) => e.preventDefault());
-addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); startTalk(); }
+function interrupt() {
+  setState("idle");
+  speechSynthesis.cancel();
+}
+
+// Tap style
+ptt.addEventListener("click", () => {
+  if (!tapMode()) return;
+  if (state === "idle") startListening();
+  else if (state === "listening") finishListening({ cancelIfEmpty: true });
+  else if (state === "speaking") { interrupt(); startListening(); }
 });
-addEventListener("keyup", (e) => { if (e.code === "Space") stopTalk(); });
+
+// Hold style
+ptt.addEventListener("pointerdown", (e) => {
+  if (tapMode()) return;
+  if (state === "speaking") interrupt();
+  if (state !== "idle") return;
+  ptt.setPointerCapture(e.pointerId);
+  startListening({ hold: true });
+});
+const release = () => { if (!tapMode()) finishListening(); };
+ptt.addEventListener("pointerup", release);
+ptt.addEventListener("pointercancel", release);
+ptt.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// Space bar is push-to-talk on a computer, whichever style is chosen.
+addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || e.repeat || /INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement.tagName)) return;
+  e.preventDefault();
+  if (state === "speaking") interrupt();
+  if (state === "idle") { spaceHeld = true; startListening({ hold: true }); }
+});
+addEventListener("keyup", (e) => {
+  if (e.code === "Space" && spaceHeld) { spaceHeld = false; finishListening(); }
+});
 
 async function send(text) {
-  busy = true; ptt.disabled = true;
-  status("wait", "Waiting for Pam");
+  setState("thinking");
   $("said").textContent = "…";
   try {
     const c = cfg();
@@ -388,17 +456,17 @@ async function send(text) {
     const first = !c.talked;
     store.set({ session: r.session_id, talked: true });
     $("said").textContent = r.reply;
-    status("rx", "Receiving");
+    setState("speaking");
     chirp(true);
     await speak(r.reply);
-    chirp(false);
-    status("", "Standby");
     if (first) { showDonate(); showInstallHint(); }
+    if (state !== "speaking") return; // interrupted: already listening again
+    chirp(false);
+    if (cfg().conversation) startListening({ automatic: true });
+    else setState("idle");
   } catch (err) {
     $("said").textContent = "";
-    status("", err.message);
-  } finally {
-    busy = false; ptt.disabled = !SR;
+    setState("idle", err.message);
   }
 }
 
@@ -455,6 +523,7 @@ function loadSettings() {
   $("key").value = c.key; $("rate").value = c.rate; $("rateVal").textContent = c.rate + "×";
   $("lang").value = c.lang; $("persona").value = c.persona;
   $("sayOver").checked = c.sayOver; $("chirp").checked = c.chirp;
+  $("talkMode").value = c.talkMode; $("conversation").checked = c.conversation;
   fillVoices();
 }
 $("rate").oninput = () => $("rateVal").textContent = $("rate").value + "×";
@@ -464,7 +533,9 @@ $("save").onclick = () => {
     key: $("key").value.trim(), voice: $("voice").value, rate: Number($("rate").value),
     lang: $("lang").value.trim() || "en-US", persona: $("persona").value.trim(),
     sayOver: $("sayOver").checked, chirp: $("chirp").checked,
+    talkMode: $("talkMode").value, conversation: $("conversation").checked,
   });
+  if (state === "idle") setState("idle");
   $("saved").textContent = "Saved.";
   setTimeout(() => $("saved").textContent = "", 1500);
 };
@@ -480,6 +551,7 @@ $("rerunSetup").onclick = startSetup;
   const c = cfg();
   if (!c.setupDone || !c.key) startSetup();
   else { loadSettings(); show("talk"); }
+  setState("idle");
 })();
 </script>
 </body>

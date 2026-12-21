@@ -1,9 +1,9 @@
 # Pam
 
-**Hold to talk. Let go. Pam answers out loud.**
+**Tap. Talk. Pam answers out loud.**
 An audio-only walkie-talkie assistant on Claude. You run it yourself, with your own Anthropic API key.
 
-<!-- Add a 20-second demo GIF here: hold, talk, hear the answer. -->
+<!-- Add a 20-second demo GIF here: tap, talk, hear the answer. -->
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/edbro25/pam)
 
@@ -70,7 +70,17 @@ All of these are optional. Put them in `.env` locally (copy `.env.example`) or i
 | `DONATE_URL` | — | Shows a "chip in what you like" link after someone's first exchange |
 | `PORT` | `8787` | HTTP port |
 
-On the page itself, you can set the voice, speaking rate, recognition language, a persona, an "end replies with Over." toggle and radio chirps. These are saved in that browser.
+## Talking
+
+- **Tap to talk** (default): tap the button and speak. Pam sends what you said when you pause. Tap again to send sooner, or tap before saying anything to cancel.
+- **Interrupt:** tap while Pam is speaking to stop it and start talking.
+- **Conversation mode** (in Settings): after Pam replies, it starts listening again, so you can talk back and forth hands-free. Stay quiet for a moment, or tap, to stop. Headphones help. On iPhone, Safari may not allow the microphone to restart without a tap; Pam then shows "Tap to reply".
+- **Hold to talk** (in Settings): hold the button, speak, let go, like a real walkie-talkie.
+- **On a computer**, the space bar always works as push-to-talk.
+
+How long a pause counts as "done" is decided by the browser, usually about a second.
+
+On the page itself, you can also set the voice, speaking rate, recognition language, a persona, an "end replies with Over." toggle and radio chirps. These are saved in that browser.
 
 ## API
 
