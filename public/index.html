@@ -181,6 +181,12 @@
       <option value="tap">Tap to talk (sends when you pause)</option>
       <option value="hold">Hold to talk (like a real walkie-talkie)</option>
     </select>
+    <label for="pause">Send after a pause of</label>
+    <select id="pause">
+      <option value="quick">Quick (0.8 seconds)</option>
+      <option value="relaxed">Relaxed (1.5 seconds)</option>
+    </select>
+    <p class="note">For tap to talk. Pick Relaxed if Pam cuts you off while you're thinking.</p>
     <label class="check"><input id="conversation" type="checkbox"> Conversation mode: keep listening after Pam replies</label>
     <p class="note" id="conversationNote">Hands-free back and forth. Stay quiet for a moment, or tap, to stop. Works best with headphones.</p>
 
@@ -225,7 +231,7 @@ const store = {
   get: () => JSON.parse(localStorage.getItem("pam") || "{}"),
   set: (v) => localStorage.setItem("pam", JSON.stringify({ ...store.get(), ...v })),
 };
-const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, personaId: "", talkMode: "tap", conversation: false, session: "", setupDone: false, talked: false };
+const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, personaId: "", talkMode: "tap", pause: "quick", conversation: false, session: "", setupDone: false, talked: false };
 const cfg = () => ({ ...defaults, ...store.get() });
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 let server = { mode: "byok", model: "", donate_url: null };
@@ -440,6 +446,12 @@ function setState(next, text) {
   status(led, text ?? { idle: "Standby", listening: "Listening", thinking: "Waiting for Pam", speaking: "Receiving" }[next]);
 }
 
+// Pam decides when you've finished, instead of waiting for the browser's own,
+// longer silence check: after you've said something, a short quiet sends it.
+const PAUSE_MS = { quick: 800, relaxed: 1500 };
+let silenceTimer = null;
+function clearSilence() { clearTimeout(silenceTimer); silenceTimer = null; }
+
 function startListening({ hold = false, automatic = false } = {}) {
   if (!SR || $("talk").hidden || state === "listening" || state === "thinking") return;
   speechSynthesis.cancel(); // unconditional: iPhone doesn't always report that it's speaking
@@ -454,12 +466,18 @@ function startListening({ hold = false, automatic = false } = {}) {
     transcript = finals;
     heardLive = (finals + interim).trim();
     $("heard").textContent = heardLive || "…";
+    if (!hold && heardLive) {
+      clearSilence();
+      const r = rec;
+      silenceTimer = setTimeout(() => { if (rec === r && state === "listening") r.stop(); }, PAUSE_MS[cfg().pause] ?? 800);
+    }
   };
   rec.onerror = (e) => {
     if (e.error === "not-allowed" && automatic) { cancelled = true; return; } // iPhone may refuse a restart without a tap
     if (e.error !== "aborted" && e.error !== "no-speech") status("", "Mic error: " + e.error);
   };
   rec.onend = () => {
+    clearSilence();
     rec = null;
     if (state !== "listening") return;
     chirp(false);
@@ -478,6 +496,7 @@ function startListening({ hold = false, automatic = false } = {}) {
 // Tap again, let go, or release the space bar.
 function finishListening({ cancelIfEmpty = false } = {}) {
   if (state !== "listening" || !rec) return;
+  clearSilence();
   if (cancelIfEmpty && !heardLive) { cancelled = true; rec.abort(); }
   else rec.stop(); // sends whatever was heard
 }
@@ -622,7 +641,7 @@ function loadSettings() {
   $("lang").value = c.lang; $("persona").value = c.persona;
   $("personaId").value = c.personaId; showPersonaDesc();
   $("sayOver").checked = c.sayOver; $("chirp").checked = c.chirp;
-  $("talkMode").value = c.talkMode; $("conversation").checked = c.conversation && !IOS;
+  $("talkMode").value = c.talkMode; $("pause").value = c.pause; $("conversation").checked = c.conversation && !IOS;
   if (IOS) {
     $("conversation").disabled = true;
     $("conversationNote").textContent = "Not available on iPhone or iPad: Safari won't let the microphone restart by itself, and it can mute Pam's voice.";
@@ -648,7 +667,7 @@ $("save").onclick = () => {
     lang: $("lang").value.trim() || "en-US", persona: $("persona").value.trim(),
     ...(cfg().personaId !== $("personaId").value ? { personaId: $("personaId").value, session: "" } : {}),
     sayOver: $("sayOver").checked, chirp: $("chirp").checked,
-    talkMode: $("talkMode").value, conversation: $("conversation").checked,
+    talkMode: $("talkMode").value, pause: $("pause").value, conversation: $("conversation").checked,
   });
   if (state === "idle") setState("idle");
   showPersona();
