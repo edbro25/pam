@@ -350,7 +350,7 @@ const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform 
 // Resolves with "" when done, or with the browser's error name.
 function speak(text, { voice = cfg().voice, rate = cfg().rate } = {}) {
   return new Promise((resolve) => {
-    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+    stopSpeaking();
     speechSynthesis.resume(); // a browser can be left paused
     const u = new SpeechSynthesisUtterance(text);
     const v = speechSynthesis.getVoices().find((x) => x.voiceURI === voice);
@@ -367,14 +367,23 @@ function speak(text, { voice = cfg().voice, rate = cfg().rate } = {}) {
   });
 }
 
-// iPhone only lets a page speak after it has spoken once during a tap.
-let voiceUnlocked = false;
+// iPhone only lets a page speak after it has spoken once during a tap. A blank or
+// fully muted phrase doesn't count, and cancelling it before it plays doesn't either,
+// so this speaks one real, nearly silent word and lets it finish.
+let voiceUnlocked = false, unlocking = false;
 function unlockVoice() {
   if (voiceUnlocked) return;
-  voiceUnlocked = true;
-  const u = new SpeechSynthesisUtterance(" ");
-  u.volume = 0;
+  voiceUnlocked = unlocking = true;
+  const u = new SpeechSynthesisUtterance("ok");
+  u.volume = 0.01;
+  u.rate = 2;
+  u.onend = u.onerror = () => { unlocking = false; };
+  setTimeout(() => { unlocking = false; }, 1500);
   speechSynthesis.speak(u);
+}
+// Cancel speech, but never the unlock word.
+function stopSpeaking() {
+  if (!unlocking && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
 }
 
 // ---------- talking ----------
@@ -406,7 +415,7 @@ function setState(next, text) {
 
 function startListening({ hold = false, automatic = false } = {}) {
   if (!SR || $("talk").hidden || state === "listening" || state === "thinking") return;
-  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+  stopSpeaking();
   transcript = ""; heardLive = ""; cancelled = false; auto = automatic;
   rec = new SR();
   rec.lang = cfg().lang || "en-US";
@@ -448,6 +457,7 @@ function finishListening({ cancelIfEmpty = false } = {}) {
 
 function interrupt() {
   setState("idle");
+  unlocking = false;
   speechSynthesis.cancel();
 }
 
@@ -586,6 +596,7 @@ function loadSettings() {
 }
 $("rate").oninput = () => $("rateVal").textContent = $("rate").value + "×";
 $("testVoice").onclick = async () => {
+  voiceUnlocked = true;
   const out = $("voiceResult");
   out.className = "result"; out.textContent = "Speaking…";
   const err = await speak("Radio check. Loud and clear.", { voice: $("voice").value, rate: $("rate").value });
