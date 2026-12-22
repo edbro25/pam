@@ -165,13 +165,15 @@
       <option value="hold">Hold to talk (like a real walkie-talkie)</option>
     </select>
     <label class="check"><input id="conversation" type="checkbox"> Conversation mode: keep listening after Pam replies</label>
-    <p class="note">Hands-free back and forth. Stay quiet for a moment, or tap, to stop. Works best with headphones.</p>
+    <p class="note" id="conversationNote">Hands-free back and forth. Stay quiet for a moment, or tap, to stop. Works best with headphones.</p>
 
     <label for="voice">Voice</label>
     <select id="voice"></select>
 
     <label for="rate">Speaking rate <span id="rateVal"></span></label>
     <input id="rate" type="range" min="0.7" max="1.6" step="0.05">
+    <p style="margin-top:12px"><button class="btn" id="testVoice">Test voice</button></p>
+    <div class="result" id="voiceResult"></div>
 
     <label for="lang">Recognition language</label>
     <input id="lang" placeholder="en-US">
@@ -287,6 +289,7 @@ $("allowMic").onclick = async () => {
 };
 
 $("finishSetup").onclick = () => {
+  unlockVoice();
   store.set({ setupDone: true });
   loadSettings();
   show("talk");
@@ -325,17 +328,36 @@ function chirp(up = true) {
 }
 
 // ---------- speech out ----------
-function speak(text) {
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+// Resolves with "" when done, or with the browser's error name.
+function speak(text, { voice = cfg().voice, rate = cfg().rate } = {}) {
   return new Promise((resolve) => {
-    speechSynthesis.cancel();
+    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+    speechSynthesis.resume(); // a browser can be left paused
     const u = new SpeechSynthesisUtterance(text);
-    const c = cfg();
-    const v = speechSynthesis.getVoices().find((x) => x.voiceURI === c.voice);
+    const v = speechSynthesis.getVoices().find((x) => x.voiceURI === voice);
     if (v) u.voice = v;
-    u.rate = Number(c.rate);
-    u.onend = u.onerror = resolve;
+    u.rate = Number(rate) || 1;
+    u.volume = 1;
+    let done = false, guard;
+    const finish = (err = "") => { if (done) return; done = true; clearTimeout(guard); resolve(err); };
+    u.onend = () => finish();
+    u.onerror = (e) => finish(e.error || "error");
+    // Some phones never report the end of speech; don't leave Pam stuck on "speaking".
+    guard = setTimeout(() => finish(), 5000 + (text.length * 90) / u.rate);
     speechSynthesis.speak(u);
   });
+}
+
+// iPhone only lets a page speak after it has spoken once during a tap.
+let voiceUnlocked = false;
+function unlockVoice() {
+  if (voiceUnlocked) return;
+  voiceUnlocked = true;
+  const u = new SpeechSynthesisUtterance(" ");
+  u.volume = 0;
+  speechSynthesis.speak(u);
 }
 
 // ---------- talking ----------
@@ -367,7 +389,7 @@ function setState(next, text) {
 
 function startListening({ hold = false, automatic = false } = {}) {
   if (!SR || $("talk").hidden || state === "listening" || state === "thinking") return;
-  speechSynthesis.cancel();
+  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
   transcript = ""; heardLive = ""; cancelled = false; auto = automatic;
   rec = new SR();
   rec.lang = cfg().lang || "en-US";
@@ -414,6 +436,7 @@ function interrupt() {
 
 // Tap style
 ptt.addEventListener("click", () => {
+  unlockVoice();
   if (!tapMode()) return;
   if (state === "idle") startListening();
   else if (state === "listening") finishListening({ cancelIfEmpty: true });
@@ -422,6 +445,7 @@ ptt.addEventListener("click", () => {
 
 // Hold style
 ptt.addEventListener("pointerdown", (e) => {
+  unlockVoice();
   if (tapMode()) return;
   if (state === "speaking") interrupt();
   if (state !== "idle") return;
@@ -458,11 +482,12 @@ async function send(text) {
     $("said").textContent = r.reply;
     setState("speaking");
     chirp(true);
-    await speak(r.reply);
+    const voiceErr = await speak(r.reply);
     if (first) { showDonate(); showInstallHint(); }
     if (state !== "speaking") return; // interrupted: already listening again
     chirp(false);
-    if (cfg().conversation) startListening({ automatic: true });
+    if (voiceErr && !/interrupt|cancel/.test(voiceErr)) return setState("idle", "No voice (" + voiceErr + ") · try Settings → Test voice");
+    if (cfg().conversation && !IOS) startListening({ automatic: true });
     else setState("idle");
   } catch (err) {
     $("said").textContent = "";
@@ -523,10 +548,23 @@ function loadSettings() {
   $("key").value = c.key; $("rate").value = c.rate; $("rateVal").textContent = c.rate + "×";
   $("lang").value = c.lang; $("persona").value = c.persona;
   $("sayOver").checked = c.sayOver; $("chirp").checked = c.chirp;
-  $("talkMode").value = c.talkMode; $("conversation").checked = c.conversation;
+  $("talkMode").value = c.talkMode; $("conversation").checked = c.conversation && !IOS;
+  if (IOS) {
+    $("conversation").disabled = true;
+    $("conversationNote").textContent = "Not available on iPhone or iPad: Safari won't let the microphone restart by itself, and it can mute Pam's voice.";
+  }
   fillVoices();
 }
 $("rate").oninput = () => $("rateVal").textContent = $("rate").value + "×";
+$("testVoice").onclick = async () => {
+  const out = $("voiceResult");
+  out.className = "result"; out.textContent = "Speaking…";
+  const err = await speak("Radio check. Loud and clear.", { voice: $("voice").value, rate: $("rate").value });
+  out.className = err ? "result bad" : "result ok";
+  out.textContent = err
+    ? "Couldn't speak (" + err + "). Check the volume" + (IOS ? ", the silent switch, and Settings → Accessibility → Spoken Content." : ".")
+    : "Done. If you heard nothing, turn the volume up" + (IOS ? " and check the silent switch." : ".");
+};
 $("testKey").onclick = () => testCredential($("key").value.trim(), $("keyResult"));
 $("save").onclick = () => {
   store.set({
