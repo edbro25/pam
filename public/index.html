@@ -59,6 +59,12 @@
   #ptt.on { border-color: var(--red); transform: scale(.97); background: radial-gradient(circle at 50% 40%, #3a1f19, #1f1411); }
   #ptt:disabled { opacity: .4; cursor: not-allowed; }
   #ptt.busy { opacity: .6; cursor: wait; }
+  #ptt[hidden], #powerOn[hidden], #hint[hidden] { display: none; }
+  .power { width: min(62vw, 240px); aspect-ratio: 1; border-radius: 50%; border: 2px dashed var(--amber);
+           background: radial-gradient(circle at 50% 40%, #2a2720, #191712); color: var(--amber);
+           font: inherit; font-size: 15px; letter-spacing: .2em; cursor: pointer; }
+  .power small { display: block; margin-top: 8px; font-size: 10px; letter-spacing: .12em; color: var(--dim); }
+  body.embed .power { width: 170px; }
   #ptt small { display: block; margin-top: 8px; font-size: 10px; letter-spacing: .12em; color: var(--dim); }
   .hint { color: var(--dim); font-size: 12px; text-align: center; }
   .lines { width: 100%; display: grid; gap: 10px; }
@@ -142,6 +148,7 @@
     <div class="channel" id="personaLine"></div>
     <div class="status"><span class="led" id="led"></span><span id="statusText">Standby</span></div>
     <button id="ptt" aria-label="Tap to talk">TAP<br>TO TALK</button>
+    <button id="powerOn" class="power" hidden>TURN ON<small>tap to switch Pam on</small></button>
     <div class="hint" id="hint"></div>
     <div class="lines">
       <div class="line"><b>YOU</b><span id="heard">—</span></div>
@@ -306,10 +313,10 @@ $("allowMic").onclick = async () => {
 };
 
 $("finishSetup").onclick = () => {
-  unlockVoice();
   store.set({ setupDone: true });
   loadSettings();
   show("talk");
+  powerOn(); // this tap counts as switching Pam on
   setState("idle", "Standby · tap to say hello");
 };
 
@@ -367,23 +374,28 @@ function speak(text, { voice = cfg().voice, rate = cfg().rate } = {}) {
   });
 }
 
-// iPhone only lets a page speak after it has spoken once during a tap. A blank or
-// fully muted phrase doesn't count, and cancelling it before it plays doesn't either,
-// so this speaks one real, nearly silent word and lets it finish.
-let voiceUnlocked = false, unlocking = false;
-function unlockVoice() {
-  if (voiceUnlocked) return;
-  voiceUnlocked = unlocking = true;
-  const u = new SpeechSynthesisUtterance("ok");
-  u.volume = 0.01;
-  u.rate = 2;
-  u.onend = u.onerror = () => { unlocking = false; };
-  setTimeout(() => { unlocking = false; }, 1500);
-  speechSynthesis.speak(u);
-}
-// Cancel speech, but never the unlock word.
 function stopSpeaking() {
-  if (!unlocking && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+  if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+}
+
+// iPhone only lets a page speak after it has said something audible during a tap,
+// and the tap that starts the mic can't be used for that. So on iPhone, Pam starts
+// "off": one tap on the power button says "Pam is on the air." and unlocks the voice
+// for the rest of the session.
+let voiceUnlocked = !IOS;
+function powerOn() {
+  voiceUnlocked = true;
+  chirp(true);
+  speak("Pam is on the air.");
+  refreshPower();
+}
+function refreshPower() {
+  const off = !voiceUnlocked;
+  $("powerOn").hidden = !off;
+  ptt.hidden = off;
+  $("hint").hidden = off;
+  if (off) status("", "Off");
+  else if (state === "idle") setState("idle");
 }
 
 // ---------- talking ----------
@@ -457,13 +469,13 @@ function finishListening({ cancelIfEmpty = false } = {}) {
 
 function interrupt() {
   setState("idle");
-  unlocking = false;
   speechSynthesis.cancel();
 }
 
+$("powerOn").addEventListener("click", powerOn);
+
 // Tap style
 ptt.addEventListener("click", () => {
-  unlockVoice();
   if (!tapMode()) return;
   if (state === "idle") startListening();
   else if (state === "listening") finishListening({ cancelIfEmpty: true });
@@ -472,7 +484,6 @@ ptt.addEventListener("click", () => {
 
 // Hold style
 ptt.addEventListener("pointerdown", (e) => {
-  unlockVoice();
   if (tapMode()) return;
   if (state === "speaking") interrupt();
   if (state !== "idle") return;
@@ -597,6 +608,7 @@ function loadSettings() {
 $("rate").oninput = () => $("rateVal").textContent = $("rate").value + "×";
 $("testVoice").onclick = async () => {
   voiceUnlocked = true;
+  setTimeout(refreshPower);
   const out = $("voiceResult");
   out.className = "result"; out.textContent = "Speaking…";
   const err = await speak("Radio check. Loud and clear.", { voice: $("voice").value, rate: $("rate").value });
@@ -670,6 +682,7 @@ async function loadPersonas() {
   else { loadSettings(); show("talk"); }
   loadSettings();
   setState("idle");
+  refreshPower();
 })();
 </script>
 </body>
