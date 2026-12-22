@@ -3,14 +3,18 @@
 **Tap. Talk. Pam answers out loud.**
 An audio-only walkie-talkie assistant on Claude. You run it yourself, with your own Anthropic API key.
 
-<!-- Add a 20-second demo GIF here: tap, talk, hear the answer. -->
+<!-- DEMO VIDEO: record 15-20 s on your phone (tap, ask, Pam answers out loud), then drag the .mp4
+     into this README while editing it on github.com. GitHub turns it into a playable video. -->
+
+**Try it in one click:** [Deploy your own](#path-b-use-it-from-your-phone-5-minutes) · [See it embedded on a web page](#drop-pam-into-any-web-page) · [Build on it](#build-on-pam)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/edbro25/pam)
 
 - **Yours.** You run it and pay Anthropic directly for what you use. There's no account with us, no tracking and no database.
 - **Audio only.** There's one button, plus a small log page and settings.
 - **API-first.** Other apps can call it over plain HTTP.
-- **Tiny.** One TypeScript file, one HTML page and one dependency. No build step.
+- **Tiny.** One TypeScript server file, one HTML page and one dependency. No build step.
+- **Made to build on.** Add a persona with a text file, a new ability with one small TypeScript file, or put a talk button on any web page with one line.
 
 ## What you need (about 5 minutes)
 
@@ -82,6 +86,52 @@ How long a pause counts as "done" is decided by the browser, usually about a sec
 
 On the page itself, you can also set the voice, speaking rate, recognition language, a persona, an "end replies with Over." toggle and radio chirps. These are saved in that browser.
 
+## Personas
+
+Pam can take on a role. Each role is one short text file in [`personas/`](personas/):
+
+| Id | Persona |
+|---|---|
+| `copilot` | Driving co-pilot: keeps you company on a long drive |
+| `spanish` | Spanish tutor: practice speaking Spanish out loud |
+| `kitchen` | Kitchen helper: hands-free help while you cook |
+| `bedtime` | Bedtime storyteller: short, gentle stories |
+| `rubber-duck` | Rubber duck: talk through a coding problem |
+
+Pick one in **Settings**, or share a link that opens Pam in that role: `https://your-pam.example/?persona=kitchen`.
+
+## Drop Pam into any web page
+
+One line adds a floating walkie-talkie button to any site:
+
+```html
+<script src="https://your-pam.example/embed.js" data-persona="kitchen" async></script>
+```
+
+- `data-persona` (optional) picks a persona. `data-position="left"` moves the button to the left.
+- The button opens Pam in a small panel served by your Pam host, so keys and access codes never touch the host page.
+- Visitors set Pam up once per site, with their own Anthropic key or your access code. Only share an access code if you're happy to pay for those visitors, and keep a spend limit on your key.
+- See it working at `/embed-demo.html` on your own Pam.
+
+## Build on Pam
+
+- **Add a persona:** copy a file in [`personas/`](personas/), change the words, restart. No code.
+- **Add an ability:** copy [`tools/time.ts`](tools/time.ts). Each file in [`tools/`](tools/) is one thing Pam can do, such as checking the time, the weather or your calendar. Claude decides when to use it.
+- **Use the API:** any app can send Pam text and speak the reply (below).
+- **Costs are visible:** each exchange in the log shows an estimated cost, worked out from the token counts Anthropic returns.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to share what you build.
+
+### Ideas
+
+Pick one, or open an issue with your own:
+
+- A hardware walkie-talkie: an ESP32 or Raspberry Pi with a real button, a mic and a speaker, calling `/v1/talk`.
+- An iPhone Shortcut or Siri action that sends what you say to Pam.
+- A car mode with extra-large controls.
+- More tools: weather, a to-do list, smart-home lights, a team's own API.
+- More personas, and the interface translated into other languages.
+
 ## API
 
 Authenticate with `Authorization: Bearer <token>`, or `x-api-key: <token>`. The token is either an Anthropic key (`sk-ant-…`) or, in self-host mode, the access code. CORS is open, so any app can call Pam. Your app does its own speech-to-text and text-to-speech and sends Pam text.
@@ -108,13 +158,18 @@ speak(r.reply); lastSessionId = r.session_id;
 |---|---|---|
 | `text` | string | Required. What the user said, up to 4000 characters. |
 | `session_id` | string | Optional. Pass back the id from the last reply to keep the conversation going. Leave it out to start a new channel. |
-| `persona` | string | Optional. Extra instructions for the agent, up to 2000 characters. |
+| `persona_id` | string | Optional. A persona id from `GET /v1/personas`, such as `kitchen`. |
+| `persona` | string | Optional. Extra instructions, up to 2000 characters, added after the persona. |
+| `timezone` | string | Optional. The user's IANA time zone, such as `Europe/London`, so time-aware answers and tools are right. |
 | `say_over` | boolean | Optional, defaults to `true`. When on, Pam ends each reply with "Over." |
 
 Response:
 
 ```json
-{ "session_id": "…", "reply": "How about Pepper? Over.", "model": "claude-opus-5-5", "refused": false, "ms": 1840 }
+{
+  "session_id": "…", "reply": "How about Pepper? Over.", "model": "claude-opus-5-5",
+  "refused": false, "ms": 1840, "persona_id": null, "tools_used": [], "cost_usd": 0.006
+}
 ```
 
 A channel keeps 20 turns, then quietly starts fresh. A channel that sits idle for 30 minutes expires.
@@ -123,6 +178,7 @@ A channel keeps 20 turns, then quietly starts fresh. A channel that sits idle fo
 
 | Endpoint | What it does |
 |---|---|
+| `GET /v1/personas` | Lists the personas: id, name and description. |
 | `POST /v1/check` | Confirms the token works and can use the model. It calls Anthropic's Models API, which isn't billed. |
 | `GET /v1/log?limit=50` | Returns your recent turns, newest first. Up to 200 are kept per key, in memory only. |
 | `DELETE /v1/log` | Clears your log and conversation memory. |
@@ -136,6 +192,8 @@ Errors come back as `{ "error": "…" }` with a matching HTTP status: 401 for a 
 - Replies use `effort: "low"` so they come back quickly. The system prompt keeps them short and free of markdown so they sound natural read aloud.
 - Prompt caching is on, which makes follow-up turns cheaper.
 - Server-side refusal fallback is on. If the model declines a request, the API retries it on a fallback model. If every model in the chain declines, Pam says so out loud.
+- Tools run on your server. Claude can call up to four rounds of tools per reply, and each tool call times out after 10 seconds.
+- `cost_usd` is an estimate from a small price table in `server.ts` (Opus 5.5, Sonnet 5.5 and Haiku 5.5). It's `null` for other models. Your Anthropic Console has the real numbers.
 - State lives in memory, so run a single instance.
 - Speech recognition is the browser's own: Chrome sends the audio to Google to transcribe it, and other browsers may use their maker's speech service.
 

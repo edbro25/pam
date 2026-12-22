@@ -10,9 +10,11 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
+import { pathToFileURL } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
+import type { PamTool, ToolContext } from "./tools/_types.ts";
 
 // `||` so that blank lines in .env fall back to the defaults.
 const PORT = Number(process.env.PORT || 8787);
@@ -33,6 +35,67 @@ if (SERVER_KEY && !ACCESS_CODE) {
 }
 if (ACCESS_CODE && !SERVER_KEY) {
   console.warn("PAM_ACCESS_CODE is set but ANTHROPIC_API_KEY is not: self-host mode is off.");
+}
+
+// ---------- personas and tools: plain files, loaded once at startup ----------
+
+type Persona = { id: string; name: string; description: string; prompt: string };
+
+async function loadPersonas(): Promise<Map<string, Persona>> {
+  const dir = join(import.meta.dirname, "personas");
+  const out = new Map<string, Persona>();
+  const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith(".md") && f !== "README.md").sort();
+  for (const file of files) {
+    const lines = (await readFile(join(dir, file), "utf8")).split("\n");
+    const name = (lines.shift() ?? "").replace(/^#\s*/, "").trim();
+    while (lines.length && !lines[0].trim()) lines.shift();
+    const description = (lines.shift() ?? "").trim();
+    const prompt = lines.join("\n").trim();
+    const id = file.slice(0, -3);
+    if (name && prompt && /^[a-z0-9-]+$/.test(id)) out.set(id, { id, name, description, prompt });
+  }
+  return out;
+}
+
+async function loadTools(): Promise<Map<string, PamTool>> {
+  const dir = join(import.meta.dirname, "tools");
+  const out = new Map<string, PamTool>();
+  const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => /\.(ts|js)$/.test(f) && !f.startsWith("_")).sort();
+  for (const file of files) {
+    try {
+      const tool: PamTool = (await import(pathToFileURL(join(dir, file)).href)).default;
+      if (!tool?.name || typeof tool.run !== "function") throw new Error("no default export with name and run()");
+      out.set(tool.name, tool);
+    } catch (err) {
+      console.error(`Skipping tools/${file}: ${(err as Error).message}`);
+    }
+  }
+  return out;
+}
+
+const PERSONAS = await loadPersonas();
+const TOOLS = await loadTools();
+const TOOL_DEFS = [...TOOLS.values()].map(({ name, description, input_schema }) => ({ name, description, input_schema }));
+const MAX_TOOL_ROUNDS = 4;
+
+// ---------- cost estimate ----------
+// US$ per million tokens. An estimate for the log, not a bill: check the Console for real usage.
+const PRICES: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
+  "claude-opus-5-5":   { input: 4,   output: 20,  cacheRead: 0.2,  cacheWrite: 5 },
+  "claude-sonnet-5-5": { input: 2,   output: 10,  cacheRead: 0.1,  cacheWrite: 2.5 },
+  "claude-haiku-5-5":  { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+};
+
+function estimateCost(model: string, usage: Anthropic.Beta.BetaUsage): number | null {
+  const p = PRICES[model];
+  if (!p) return null;
+  const m = 1_000_000;
+  return (
+    (usage.input_tokens * p.input +
+      usage.output_tokens * p.output +
+      (usage.cache_read_input_tokens ?? 0) * p.cacheRead +
+      (usage.cache_creation_input_tokens ?? 0) * p.cacheWrite) / m
+  );
 }
 
 const MAX_BODY_BYTES = 16 * 1024;     // one spoken turn is small
@@ -57,6 +120,9 @@ type LogEntry = {
   model: string;
   ms: number;
   status: "ok" | "refused" | "error";
+  persona?: string;
+  tools?: string[];
+  cost_usd?: number | null;
 };
 
 const sessions = new Map<string, Session>();
@@ -80,7 +146,7 @@ function addLog(owner: string, entry: LogEntry) {
 
 // ---------- the agent ----------
 
-function systemPrompt(persona: string, sayOver: boolean) {
+function systemPrompt(persona: string, sayOver: boolean, timezone: string) {
   return [
     "You are Pam, a voice assistant on a walkie-talkie channel.",
     "Everything you write is read aloud by a text-to-speech voice, so:",
@@ -88,19 +154,44 @@ function systemPrompt(persona: string, sayOver: boolean) {
     "- Plain words only: no markdown, lists, headings, emoji, URLs or code.",
     "- Spell out symbols and numbers the way a person would say them.",
     "- The user's words come from speech recognition and may contain mistakes; infer the intended meaning.",
+    TOOLS.size ? "- Use your tools when they help, without announcing that you are using them." : "",
     sayOver ? 'End every reply with the word "Over."' : "",
+    timezone ? `The user's time zone is ${timezone}.` : "",
     persona ? `\nOperator persona instructions:\n${persona}` : "",
   ]
     .filter(Boolean)
     .join("\n");
 }
 
+const validTimezone = (tz: unknown) => {
+  if (typeof tz !== "string" || !tz || tz.length > 64) return "";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; } catch { return ""; }
+};
+
+async function runTool(block: Anthropic.Beta.BetaToolUseBlock, ctx: ToolContext): Promise<Anthropic.Beta.BetaToolResultBlockParam> {
+  const tool = TOOLS.get(block.name);
+  try {
+    if (!tool) throw new Error(`No tool named ${block.name}.`);
+    const result = await Promise.race([
+      Promise.resolve(tool.run(block.input, ctx)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Tool timed out.")), 10_000)),
+    ]);
+    return { type: "tool_result", tool_use_id: block.id, content: String(result).slice(0, 8000) };
+  } catch (err) {
+    return { type: "tool_result", tool_use_id: block.id, content: (err as Error).message || "Tool failed.", is_error: true };
+  }
+}
+
 async function talk(apiKey: string, owner: string, body: any) {
   const text = String(body.text ?? "").trim();
   if (!text) throw new HttpError(400, "`text` is required.");
   if (text.length > MAX_TEXT_CHARS) throw new HttpError(413, `\`text\` is over ${MAX_TEXT_CHARS} characters.`);
-  const persona = String(body.persona ?? "").slice(0, 2000);
+  const personaId = typeof body.persona_id === "string" ? body.persona_id : "";
+  const preset = personaId ? PERSONAS.get(personaId) : undefined;
+  if (personaId && !preset) throw new HttpError(400, `No persona "${personaId}". See GET /v1/personas.`);
+  const persona = [preset?.prompt, String(body.persona ?? "").slice(0, 2000).trim()].filter(Boolean).join("\n\n");
   const sayOver = body.say_over !== false;
+  const timezone = validTimezone(body.timezone);
 
   let sessionId = typeof body.session_id === "string" ? body.session_id : "";
   let session = sessionId ? sessions.get(sessionId) : undefined;
@@ -113,32 +204,51 @@ async function talk(apiKey: string, owner: string, body: any) {
 
   const started = Date.now();
   const client = new Anthropic({ apiKey, maxRetries: 1, timeout: 60_000 });
+  // Append-only history: every assistant turn is kept whole (thinking, tool and fallback blocks included).
   const messages: Anthropic.Beta.BetaMessageParam[] = [...session.messages, { role: "user", content: text }];
+  const toolsUsed: string[] = [];
+  let cost: number | null = 0;
+  let model = MODEL;
 
   try {
-    const response = await client.beta.messages.create({
-      model: MODEL,
-      max_tokens: 4096,
-      system: systemPrompt(persona, sayOver),
-      messages,
-      output_config: { effort: "low" },          // walkie-talkie: fast and short
-      cache_control: { type: "ephemeral" },       // cheaper follow-up turns for the user
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",                       // a refusal re-runs on a suitable fallback model
-    });
+    let response: Anthropic.Beta.BetaMessage;
+    for (let round = 0; ; round++) {
+      response = await client.beta.messages.create({
+        model: MODEL,
+        max_tokens: 4096,
+        system: systemPrompt(persona, sayOver, timezone),
+        messages,
+        ...(TOOL_DEFS.length ? { tools: TOOL_DEFS as any } : {}),
+        output_config: { effort: "low" },          // walkie-talkie: fast and short
+        cache_control: { type: "ephemeral" },       // cheaper follow-up turns for the user
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",                       // a refusal re-runs on a suitable fallback model
+      });
+      model = response.model;
+      const c = estimateCost(response.model, response.usage);
+      cost = cost === null || c === null ? null : cost + c;
+      messages.push({ role: "assistant", content: response.content as any });
+
+      if (response.stop_reason !== "tool_use" || round >= MAX_TOOL_ROUNDS) break;
+      const calls = response.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+      toolsUsed.push(...calls.map((b) => b.name));
+      // All results for one turn go back together, in one user message.
+      messages.push({ role: "user", content: await Promise.all(calls.map((b) => runTool(b, { timezone: timezone || undefined }))) });
+    }
 
     const refused = response.stop_reason === "refusal";
-    const said = refused
+    let said = refused
       ? "Sorry, I can't help with that one." + (sayOver ? " Over." : "")
       : response.content
           .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
           .map((b) => b.text)
           .join(" ")
           .trim();
+    if (!said) said = "Sorry, I lost my train of thought. Could you say that again?" + (sayOver ? " Over." : "");
 
-    // Append-only history: keep the full content (thinking/fallback blocks included).
-    if (!refused) {
-      session.messages = [...messages, { role: "assistant", content: response.content as any }];
+    // A refused or unfinished tool turn isn't kept, so the next turn starts clean.
+    if (!refused && response.stop_reason !== "tool_use") {
+      session.messages = messages;
       session.turns++;
     }
     session.touched = Date.now();
@@ -148,16 +258,22 @@ async function talk(apiKey: string, owner: string, body: any) {
       session_id: sessionId,
       heard: text,
       said,
-      model: response.model,
+      model,
       ms: Date.now() - started,
       status: refused ? "refused" : "ok",
+      persona: preset?.name,
+      tools: toolsUsed.length ? toolsUsed : undefined,
+      cost_usd: cost,
     };
     addLog(owner, entry);
-    return { session_id: sessionId, reply: said, model: response.model, refused, ms: entry.ms };
+    return {
+      session_id: sessionId, reply: said, model, refused, ms: entry.ms,
+      persona_id: preset?.id ?? null, tools_used: toolsUsed, cost_usd: cost,
+    };
   } catch (err) {
     addLog(owner, {
       at: new Date().toISOString(), session_id: sessionId, heard: text, said: "",
-      model: MODEL, ms: Date.now() - started, status: "error",
+      model, ms: Date.now() - started, status: "error", persona: preset?.name,
     });
     throw toHttpError(err);
   }
@@ -296,6 +412,9 @@ const server = createServer(async (req, res) => {
       case "GET /v1/config":
         return send(res, 200, { model: MODEL, mode: SELF_HOST ? "self-host" : "byok", donate_url: DONATE_URL || null });
 
+      case "GET /v1/personas":
+        return send(res, 200, { personas: [...PERSONAS.values()].map(({ id, name, description }) => ({ id, name, description })) });
+
       case "POST /v1/check":
         return send(res, 200, await check(authFrom(req)));
 
@@ -329,4 +448,4 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, () =>
-  console.log(`Pam listening on http://localhost:${PORT}  (model: ${MODEL}, mode: ${SELF_HOST ? "self-host" : "bring your own key"})`));
+  console.log(`Pam listening on http://localhost:${PORT}  (model: ${MODEL}, mode: ${SELF_HOST ? "self-host" : "bring your own key"}, personas: ${PERSONAS.size}, tools: ${[...TOOLS.keys()].join(", ") || "none"})`));

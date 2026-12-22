@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pam embed demo</title>
+<style>
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 20px; color: #222; }
+  code, pre { background: #f3f1ec; border-radius: 6px; }
+  code { padding: 2px 5px; } pre { padding: 14px; overflow-x: auto; }
+</style>
+</head>
+<body>
+  <h1>Lemon pasta</h1>
+  <p>This is an ordinary web page with Pam added in one line. Tap the walkie-talkie in the bottom corner and ask the
+     kitchen helper anything while you cook.</p>
+  <ol>
+    <li>Boil 200 g of spaghetti in well-salted water.</li>
+    <li>Warm olive oil with garlic, then add lemon zest and juice.</li>
+    <li>Toss the pasta with the sauce, a splash of pasta water and parmesan.</li>
+  </ol>
+  <h2>Add Pam to your own page</h2>
+  <pre><code id="snippet"></code></pre>
+  <p>Change <code>data-persona</code> to any persona from <code>/v1/personas</code>, or remove it.</p>
+
+  <script src="/embed.js" data-persona="kitchen" async></script>
+  <script>
+    document.getElementById("snippet").textContent =
+      `<script src="${location.origin}/embed.js" data-persona="kitchen" async><\/script>`;
+  </script>
+</body>
+</html>

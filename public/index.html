@@ -83,6 +83,14 @@
   .btn:disabled { opacity: .5; cursor: wait; }
   .note { color: var(--dim); font-size: 12px; line-height: 1.55; margin: 8px 0 0; }
   .note a, footer a { color: var(--amber); }
+  .channel { color: var(--amber); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; min-height: 1em; }
+  body.embed header { padding: 10px 12px; }
+  body.embed .brand small { display: none; }
+  body.embed nav button { padding: 5px 7px; font-size: 13px; }
+  body.embed main { padding: 12px 12px 16px; }
+  body.embed #talk { padding-top: 8px; gap: 14px; }
+  body.embed #ptt { width: 170px; }
+  body.embed footer, body.embed #installHint { display: none; }
   footer { text-align: center; padding: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); font-size: 12px; color: var(--dim); }
   .warn { color: var(--amber); font-size: 13px; text-align: center; line-height: 1.5; }
   .warn.block { border: 1px solid var(--amber); border-radius: 10px; padding: 12px; text-align: left; margin-bottom: 14px; }
@@ -90,7 +98,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">PAM<small>ch.1</small></div>
+  <div class="brand">PAM<small id="chLabel">ch.1</small></div>
   <nav id="nav" hidden>
     <button data-tab="talk" aria-current="page">Talk</button>
     <button data-tab="log">Log</button>
@@ -131,6 +139,7 @@
   </section>
 
   <section id="talk" hidden>
+    <div class="channel" id="personaLine"></div>
     <div class="status"><span class="led" id="led"></span><span id="statusText">Standby</span></div>
     <button id="ptt" aria-label="Tap to talk">TAP<br>TO TALK</button>
     <div class="hint" id="hint"></div>
@@ -147,7 +156,8 @@
       <button class="btn" id="clearLog">Clear</button>
     </div>
     <div id="logList"><p class="note">Nothing yet.</p></div>
-    <p class="note">The log lives in the server's memory only and is gone when the server restarts.</p>
+    <p class="note" id="logTotal"></p>
+    <p class="note">The log lives in the server's memory only and is gone when the server restarts. Costs are estimates; your Anthropic Console has the real numbers.</p>
   </section>
 
   <section id="settings" hidden>
@@ -178,8 +188,15 @@
     <label for="lang">Recognition language</label>
     <input id="lang" placeholder="en-US">
 
-    <label for="persona">Persona (optional)</label>
-    <textarea id="persona" placeholder="e.g. You are a calm co-pilot for a long drive."></textarea>
+    <label for="personaId">Persona</label>
+    <div class="rowx">
+      <select id="personaId"><option value="">None (general assistant)</option></select>
+      <button class="btn" id="sharePersona">Copy link</button>
+    </div>
+    <p class="note" id="personaDesc"></p>
+
+    <label for="persona">Extra instructions (optional)</label>
+    <textarea id="persona" placeholder="e.g. Call me Sam. Keep answers under two sentences."></textarea>
 
     <label class="check"><input id="sayOver" type="checkbox"> End replies with “Over.”</label>
     <label class="check"><input id="chirp" type="checkbox"> Radio chirp sounds</label>
@@ -201,7 +218,7 @@ const store = {
   get: () => JSON.parse(localStorage.getItem("pam") || "{}"),
   set: (v) => localStorage.setItem("pam", JSON.stringify({ ...store.get(), ...v })),
 };
-const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, talkMode: "tap", conversation: false, session: "", setupDone: false, talked: false };
+const defaults = { key: "", voice: "", rate: 1.05, lang: navigator.language || "en-US", persona: "", sayOver: true, chirp: true, personaId: "", talkMode: "tap", conversation: false, session: "", setupDone: false, talked: false };
 const cfg = () => ({ ...defaults, ...store.get() });
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 let server = { mode: "byok", model: "", donate_url: null };
@@ -475,7 +492,10 @@ async function send(text) {
     const c = cfg();
     const r = await api("/v1/talk", {
       method: "POST",
-      body: JSON.stringify({ text, session_id: c.session || undefined, persona: c.persona, say_over: c.sayOver }),
+      body: JSON.stringify({
+        text, session_id: c.session || undefined, persona_id: c.personaId || undefined, persona: c.persona,
+        say_over: c.sayOver, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }),
     });
     const first = !c.talked;
     store.set({ session: r.session_id, talked: true });
@@ -510,13 +530,21 @@ function showInstallHint() {
 }
 
 // ---------- log ----------
+// Shown as an estimate: Anthropic's Console has the real figures.
+function fmtCost(usd) {
+  if (typeof usd !== "number") return "";
+  const cents = usd * 100;
+  return " · ≈ " + (cents < 0.1 ? "<0.1¢" : cents < 10 ? cents.toFixed(1) + "¢" : "$" + usd.toFixed(2));
+}
 async function loadLog() {
   const list = $("logList");
   try {
     const { entries } = await api("/v1/log?limit=100");
+    const total = entries.reduce((s, e) => s + (typeof e.cost_usd === "number" ? e.cost_usd : 0), 0);
+    $("logTotal").textContent = entries.length ? `${entries.length} exchanges shown${total ? " · ≈ " + (total < 1 ? (total * 100).toFixed(1) + "¢" : "$" + total.toFixed(2)) + " in total" : ""}` : "";
     list.innerHTML = entries.length ? entries.map((e) => `
       <div class="row">
-        <div class="meta">${new Date(e.at).toLocaleString()} · ${e.ms} ms · ${esc(e.model)} · ${e.status}</div>
+        <div class="meta">${new Date(e.at).toLocaleString()} · ${e.ms} ms · ${esc(e.model)}${e.persona ? " · " + esc(e.persona) : ""}${e.tools ? " · used " + esc(e.tools.join(", ")) : ""}${fmtCost(e.cost_usd)} · ${e.status}</div>
         <div>▸ ${esc(e.heard)}</div>
         <div class="${e.status === "error" ? "err" : ""}">◂ ${esc(e.said || "(no reply)")}</div>
       </div>`).join("") : '<p class="note">Nothing yet.</p>';
@@ -547,6 +575,7 @@ function loadSettings() {
   $("keyHelp").innerHTML = copy.help;
   $("key").value = c.key; $("rate").value = c.rate; $("rateVal").textContent = c.rate + "×";
   $("lang").value = c.lang; $("persona").value = c.persona;
+  $("personaId").value = c.personaId; showPersonaDesc();
   $("sayOver").checked = c.sayOver; $("chirp").checked = c.chirp;
   $("talkMode").value = c.talkMode; $("conversation").checked = c.conversation && !IOS;
   if (IOS) {
@@ -570,25 +599,65 @@ $("save").onclick = () => {
   store.set({
     key: $("key").value.trim(), voice: $("voice").value, rate: Number($("rate").value),
     lang: $("lang").value.trim() || "en-US", persona: $("persona").value.trim(),
+    ...(cfg().personaId !== $("personaId").value ? { personaId: $("personaId").value, session: "" } : {}),
     sayOver: $("sayOver").checked, chirp: $("chirp").checked,
     talkMode: $("talkMode").value, conversation: $("conversation").checked,
   });
   if (state === "idle") setState("idle");
+  showPersona();
   $("saved").textContent = "Saved.";
   setTimeout(() => $("saved").textContent = "", 1500);
 };
 $("newChannel").onclick = () => { store.set({ session: "" }); $("saved").textContent = "New channel. Pam forgets the earlier conversation."; };
 $("rerunSetup").onclick = startSetup;
 
+// ---------- personas ----------
+let personas = [];
+const personaById = (id) => personas.find((p) => p.id === id);
+function showPersona() {
+  const p = personaById(cfg().personaId);
+  $("personaLine").textContent = p ? p.name : "";
+  $("chLabel").textContent = p ? p.name.toLowerCase() : "ch.1";
+}
+function showPersonaDesc() {
+  const p = personaById($("personaId").value);
+  $("personaDesc").textContent = p ? p.description : "Pick a role for Pam, or leave it as a general assistant.";
+  $("sharePersona").disabled = !p;
+}
+$("personaId").onchange = showPersonaDesc;
+$("sharePersona").onclick = async () => {
+  const link = location.origin + "/?persona=" + encodeURIComponent($("personaId").value);
+  try { await navigator.clipboard.writeText(link); $("personaDesc").textContent = "Copied: " + link; }
+  catch { $("personaDesc").textContent = link; }
+};
+async function loadPersonas() {
+  try { personas = (await (await fetch("/v1/personas")).json()).personas || []; } catch { personas = []; }
+  $("personaId").innerHTML = '<option value="">None (general assistant)</option>' +
+    personas.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+}
+
 // ---------- boot ----------
 (async () => {
   const problem = envProblem();
   if (problem) { $("envWarn").hidden = false; $("envWarn").innerHTML = problem; $("ptt").disabled = true; }
+  const params = new URLSearchParams(location.search);
+  if (params.get("embed") === "1") document.body.classList.add("embed");
   try { server = await (await fetch("/v1/config")).json(); } catch {}
+  await loadPersonas();
+  // A shared link like /?persona=kitchen switches Pam into that role on a fresh channel.
+  const linked = params.get("persona");
+  if (linked !== null) {
+    if (!linked || personaById(linked)) store.set({ personaId: linked, session: "" });
+    params.delete("persona");
+    history.replaceState(null, "", location.pathname + (params.size ? "?" + params : ""));
+  }
+  if (cfg().personaId && !personaById(cfg().personaId)) store.set({ personaId: "" });
+  showPersona();
   showDonate();
   const c = cfg();
   if (!c.setupDone || !c.key) startSetup();
   else { loadSettings(); show("talk"); }
+  loadSettings();
   setState("idle");
 })();
 </script>
