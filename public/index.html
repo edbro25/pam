@@ -374,6 +374,21 @@ function speak(text, { voice = cfg().voice, rate = cfg().rate } = {}) {
   });
 }
 
+// Read a reply one sentence at a time, so an interrupt always takes effect by the
+// end of the current sentence, even if the browser ignores cancel().
+// Each reply gets an id; an interrupt or a newer reply ends the older one's loop.
+let replyId = 0;
+async function speakReply(text) {
+  const mine = ++replyId;
+  const sentences = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g)?.map((s) => s.trim()).filter(Boolean) ?? [text];
+  for (const sentence of sentences) {
+    if (mine !== replyId || state !== "speaking") return "interrupted";
+    const err = await speak(sentence);
+    if (err) return err;
+  }
+  return "";
+}
+
 function stopSpeaking() {
   if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
 }
@@ -427,7 +442,7 @@ function setState(next, text) {
 
 function startListening({ hold = false, automatic = false } = {}) {
   if (!SR || $("talk").hidden || state === "listening" || state === "thinking") return;
-  stopSpeaking();
+  speechSynthesis.cancel(); // unconditional: iPhone doesn't always report that it's speaking
   transcript = ""; heardLive = ""; cancelled = false; auto = automatic;
   rec = new SR();
   rec.lang = cfg().lang || "en-US";
@@ -467,9 +482,14 @@ function finishListening({ cancelIfEmpty = false } = {}) {
   else rec.stop(); // sends whatever was heard
 }
 
+// iPhone sometimes ignores a single cancel(), so pause, cancel, and cancel again.
+// speakReply() also stops between sentences once the state is no longer "speaking".
 function interrupt() {
+  replyId++;
   setState("idle");
+  speechSynthesis.pause();
   speechSynthesis.cancel();
+  setTimeout(() => speechSynthesis.cancel(), 60);
 }
 
 $("powerOn").addEventListener("click", powerOn);
@@ -506,7 +526,9 @@ addEventListener("keyup", (e) => {
   if (e.code === "Space" && spaceHeld) { spaceHeld = false; finishListening(); }
 });
 
+let turnId = 0;
 async function send(text) {
+  const turn = ++turnId;
   setState("thinking");
   $("said").textContent = "…";
   try {
@@ -523,9 +545,9 @@ async function send(text) {
     $("said").textContent = r.reply;
     setState("speaking");
     chirp(true);
-    const voiceErr = await speak(r.reply);
+    const voiceErr = await speakReply(r.reply);
     if (first) { showDonate(); showInstallHint(); }
-    if (state !== "speaking") return; // interrupted: already listening again
+    if (turn !== turnId || state !== "speaking") return; // interrupted: a newer turn owns the screen now
     chirp(false);
     if (voiceErr && !/interrupt|cancel/.test(voiceErr)) return setState("idle", "No voice (" + voiceErr + ") · try Settings → Test voice");
     if (cfg().conversation && !IOS) startListening({ automatic: true });
