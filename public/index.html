@@ -574,17 +574,19 @@ function showInstallHint() {
 
 // ---------- log ----------
 // Shown as an estimate: Anthropic's Console has the real figures.
-function fmtCost(usd) {
-  if (typeof usd !== "number") return "";
-  const cents = usd * 100;
-  return " · ≈ " + (cents < 0.1 ? "<0.1¢" : cents < 10 ? cents.toFixed(1) + "¢" : "$" + usd.toFixed(2));
+// Always dollars with decimals, so 3¢ reads as $0.030 and can't be mistaken for 30¢.
+function usd(n) {
+  return n < 0.001 ? "<$0.001" : n < 1 ? "$" + n.toFixed(3) : "$" + n.toFixed(2);
+}
+function fmtCost(n) {
+  return typeof n === "number" ? " · ≈ " + usd(n) : "";
 }
 async function loadLog() {
   const list = $("logList");
   try {
     const { entries } = await api("/v1/log?limit=100");
     const total = entries.reduce((s, e) => s + (typeof e.cost_usd === "number" ? e.cost_usd : 0), 0);
-    $("logTotal").textContent = entries.length ? `${entries.length} exchanges shown${total ? " · ≈ " + (total < 1 ? (total * 100).toFixed(1) + "¢" : "$" + total.toFixed(2)) + " in total" : ""}` : "";
+    $("logTotal").textContent = entries.length ? `${entries.length} exchanges shown${total ? " · ≈ " + usd(total) + " in total" : ""}` : "";
     list.innerHTML = entries.length ? entries.map((e) => `
       <div class="row">
         <div class="meta">${new Date(e.at).toLocaleString()} · ${e.ms} ms · ${esc(e.model)}${e.persona ? " · " + esc(e.persona) : ""}${e.tools ? " · used " + esc(e.tools.join(", ")) : ""}${fmtCost(e.cost_usd)} · ${e.status}</div>
